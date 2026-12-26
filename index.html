@@ -170,14 +170,14 @@ $("addForm").onsubmit=function(e){
 // ---- Escucha: "Oye Onix" ----
 // estado: off, wake (espera la frase), talk (escucha un pedido), busy (piensa o habla)
 var ear="off",turn=0,ctx=null,stream=null,node=null,source=null,talkUntil=0,misses=[],pausedUntil=0,step="",lastSound=0;
-var pre=[],rec=null,recLen=0,quiet=0,loud=0,skip=false,floor=0.004;
+var pre=[],rec=null,recLen=0,quiet=0,loud=0,peak=0,skip=false,levels=[],checking=0,times="";
 function setEar(next,text){
   ear=next;pre=[];rec=null;quiet=0;loud=0;skip=false;
   $("ear").textContent=next==="off"?"Escuchar: no":"Escuchar: sí";
   $("ear").setAttribute("aria-pressed",next==="off"?"false":"true");
   $("state").hidden=!text;$("state").textContent=text||"";$("state").className=next==="talk"?"on":"";
 }
-function waitWake(){setEar("wake","Di: Oye Onix");}
+function waitWake(){setEar("wake","Di: Oye Onix"+(times?" ("+times+")":""));}
 function waitTalk(){talkUntil=Date.now()+8000;setEar("talk","Te escucho…");}
 function closeMic(){
   if(node)node.onaudioprocess=null;
@@ -189,7 +189,7 @@ function closeMic(){
 function stopEar(text){turn++;closeMic();setEar("off",text);}
 function connectMic(s){
   stream=s;step="audio";if(!ctx)ctx=new (window.AudioContext||window.webkitAudioContext)();if(ctx.resume)ctx.resume();
-  source=ctx.createMediaStreamSource(s);node=ctx.createScriptProcessor(4096,1,1);
+  source=ctx.createMediaStreamSource(s);node=ctx.createScriptProcessor(2048,1,1);
   node.onaudioprocess=function(e){lastSound=Date.now();hear(e.inputBuffer.getChannelData(0),e.inputBuffer.sampleRate);};
   source.connect(node);node.connect(ctx.destination);lastSound=Date.now();
 }
@@ -207,7 +207,7 @@ function startEar(){
   voice=true;save("voice",true);drawVoice();speak(" ",true);
   asked.then(function(s){
     if(mine!==turn){s.getTracks().forEach(function(t){t.stop();});return;}
-    connectMic(s);misses=[];pausedUntil=0;waitWake();
+    connectMic(s);misses=[];pausedUntil=0;times="";levels=[];waitWake();
   }).catch(function(e){
     if(mine!==turn)return;
     var name=e&&e.name||"Error",text="No pude iniciar el audio.";
@@ -253,23 +253,32 @@ function hear(data,rate){
   if(ear==="wake"&&pausedUntil){pausedUntil=0;waitWake();}
   var sum=0,ms=data.length/rate*1000;
   for(var i=0;i<data.length;i++)sum+=data[i]*data[i];
-  var level=Math.sqrt(sum/data.length),active=level>Math.max(0.01,floor*3);
-  if(!active)floor=floor*0.95+level*0.05;else floor=Math.min(0.03,floor*1.002);
-  if(skip){quiet=active?0:quiet+ms;if(quiet>700)setEar(ear,$("state").textContent);return;}
+  var level=Math.sqrt(sum/data.length);
+  // Ruido de fondo: nivel bajo típico de los últimos segundos.
+  levels.push(level);if(levels.length>80)levels.shift();
+  var sorted=levels.slice().sort(function(a,b){return a-b;}),base=sorted[Math.floor(sorted.length*0.2)];
+  var active;
+  if(rec||skip){
+    peak=Math.max(level,peak*0.997);
+    // Terminó de hablar si baja cerca del ruido o muy por debajo de su propia voz.
+    active=level>Math.max(0.005,base*1.6,peak*0.22);
+  }else active=levels.length>5&&level>Math.max(0.008,base*2.2);
+  if(skip){quiet=active?0:quiet+ms;if(quiet>400){skip=false;quiet=0;}return;}
   var chunk=shrink(data,rate);
   if(!rec){
-    pre.push(chunk);if(pre.length>5)pre.shift();
-    if(active){rec=pre;pre=[];recLen=0;loud=ms;quiet=0;}
+    pre.push(chunk);if(pre.length>9)pre.shift();
+    if(active){rec=pre;pre=[];recLen=0;loud=ms;quiet=0;peak=level;}
     else if(ear==="talk"&&now>talkUntil)waitWake();
     return;
   }
   rec.push(chunk);recLen+=ms;
   if(active){quiet=0;loud+=ms;}else quiet+=ms;
-  if(quiet>(ear==="talk"?1200:700)){
-    if(loud<250){rec=null;loud=0;return;}
+  if(quiet>(ear==="talk"?800:450)){
+    if(loud<200){rec=null;loud=0;return;}
     heard(rec);
-  }else if(recLen>15000){
-    if(ear==="talk")heard(rec);else{rec=null;skip=true;quiet=0;}
+  }else if(recLen>(ear==="talk"?12000:5000)){
+    var wasWake=ear==="wake";heard(rec);
+    if(wasWake){skip=true;quiet=0;}
   }
 }
 function wav(chunks){
@@ -283,39 +292,52 @@ function wav(chunks){
   var out="";for(var i=0;i<bytes.length;i+=6144)out+=btoa(String.fromCharCode.apply(null,bytes.subarray(i,i+6144)));
   return out;
 }
+function secs(from){return ((Date.now()-from)/1000).toFixed(1).replace(".",",")+" s";}
 function heard(chunks){
-  var mine=turn,wake=ear==="wake",audio=wav(chunks);
-  setEar("busy",wake?"Di: Oye Onix":"Entendiendo…");
-  api("/api/listen"+(wake?"?mode=wake":""),audio).then(function(r){
-    if(mine!==turn)return;
+  var mine=turn,wake=ear==="wake",start=Date.now();
+  rec=null;pre=[];loud=0;quiet=0;
+  // Mientras revisa si dijiste la frase, sigue escuchando.
+  if(wake){if(checking>=2)return;checking++;}else setEar("busy","Entendiendo…");
+  api("/api/listen"+(wake?"?mode=wake":""),wav(chunks)).then(function(r){
+    if(wake)checking--;
+    if(mine!==turn||(wake&&ear!=="wake"))return;
+    times="oído "+secs(start);
     if(wake&&!r.wake){
       var now=Date.now();misses=misses.filter(function(t){return now-t<600000;});misses.push(now);
-      waitWake();
-      if(misses.length>=40){misses=[];pausedUntil=now+300000;$("state").textContent="Mucha conversación alrededor. Pausé la escucha 5 minutos.";}
+      if(misses.length>=40){misses=[];pausedUntil=now+300000;waitWake();$("state").textContent="Mucha conversación alrededor. Pausé la escucha 5 minutos.";}
+      else $("state").textContent="Escuché algo, pero no la frase ("+times+"). Di: Oye Onix";
       return;
     }
     misses=[];
     if(!r.text){
-      if(wake){chime();setTimeout(function(){if(mine===turn)waitTalk();},450);}else waitTalk();
+      if(wake&&rec){ear="talk";talkUntil=Date.now()+8000;$("state").textContent="Te escucho…";$("state").className="on";return;}
+      if(wake)chime();
+      if(wake){setEar("busy","Te escucho…");setTimeout(function(){if(mine===turn)waitTalk();},300);}else waitTalk();
       return;
     }
     if(/^[¡\s]*(chao|adi[oó]s|eso es todo|nada m[aá]s|(no,? )?gracias)( onix| gracias)?[\s.!]*$/i.test(r.text)){reply("Listo, aquí estoy.",true);return;}
     if(busy){waitTalk();return;}
     setEar("busy","Pensando…");
-    ask(r.text).then(function(answer){if(mine===turn)reply(answer||"Tuve un problema. Mira la pantalla.",!answer);});
+    var asked=Date.now();
+    ask(r.text).then(function(answer){
+      if(mine!==turn)return;
+      times+=", IA "+secs(asked);
+      reply(answer||"Tuve un problema. Mira la pantalla.",!answer);
+    });
   }).catch(function(e){
-    if(mine!==turn)return;
+    if(wake)checking--;
+    if(mine!==turn||(wake&&ear!=="wake"))return;
     if(e.status===401){stopEar();logout(e.message);return;}
+    if(/cuota/.test(e.message)){stopEar(e.message);return;}
     waitWake();$("state").textContent=problem(e)+" Di: Oye Onix";
-    if(/cuota/.test(e.message))stopEar(e.message);
   });
 }
 function reply(text,end){
   var mine=turn;closeMic();setEar("busy","Hablando…");
   setTimeout(function(){
     if(mine!==turn)return;
-    speak(text,false,function(){setTimeout(function(){if(mine===turn)reopenMic(end?waitWake:waitTalk);},250);});
-  },300);
+    speak(text,false,function(){setTimeout(function(){if(mine===turn)reopenMic(end?waitWake:waitTalk);},100);});
+  },150);
 }
 $("ear").onclick=function(){if(ear==="off")startEar();else{if(synth)synth.cancel();stopEar();}};
 $("voice").onclick=function(){

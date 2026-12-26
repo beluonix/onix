@@ -169,7 +169,7 @@ $("addForm").onsubmit=function(e){
 
 // ---- Escucha: "Oye Onix" ----
 // estado: off, wake (espera la frase), talk (escucha un pedido), busy (piensa o habla)
-var ear="off",turn=0,ctx=null,stream=null,node=null,source=null,talkUntil=0,misses=[],pausedUntil=0,step="";
+var ear="off",turn=0,ctx=null,stream=null,node=null,source=null,talkUntil=0,misses=[],pausedUntil=0,step="",lastSound=0;
 var pre=[],rec=null,recLen=0,quiet=0,loud=0,skip=false,floor=0.004;
 function setEar(next,text){
   ear=next;pre=[];rec=null;quiet=0;loud=0;skip=false;
@@ -179,13 +179,21 @@ function setEar(next,text){
 }
 function waitWake(){setEar("wake","Di: Oye Onix");}
 function waitTalk(){talkUntil=Date.now()+8000;setEar("talk","Te escucho…");}
-function stopEar(text){
-  turn++;if(node)node.onaudioprocess=null;
+function closeMic(){
+  if(node)node.onaudioprocess=null;
   if(stream)stream.getTracks().forEach(function(t){t.stop();});
   if(source)source.disconnect();if(node)node.disconnect();
   if(ctx&&ctx.close)ctx.close();
-  ctx=stream=node=source=null;setEar("off",text);
+  ctx=stream=node=source=null;
 }
+function stopEar(text){turn++;closeMic();setEar("off",text);}
+function connectMic(s){
+  stream=s;step="audio";if(!ctx)ctx=new (window.AudioContext||window.webkitAudioContext)();if(ctx.resume)ctx.resume();
+  source=ctx.createMediaStreamSource(s);node=ctx.createScriptProcessor(4096,1,1);
+  node.onaudioprocess=function(e){lastSound=Date.now();hear(e.inputBuffer.getChannelData(0),e.inputBuffer.sampleRate);};
+  source.connect(node);node.connect(ctx.destination);lastSound=Date.now();
+}
+function askMic(){try{return navigator.mediaDevices.getUserMedia({audio:true,video:false});}catch(e){return Promise.reject(e);}}
 function startEar(){
   var AC=window.AudioContext||window.webkitAudioContext;
   if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||!AC){
@@ -193,18 +201,13 @@ function startEar(){
   }
   var mine=++turn;step="permiso";
   setEar("busy","Activando el micrófono…");
-  // Primero el permiso, dentro del toque, y con la petición más simple.
-  var asked;
   try{ctx=new AC();}catch(e){}
-  try{asked=navigator.mediaDevices.getUserMedia({audio:true,video:false});}catch(e){asked=Promise.reject(e);}
-  voice=true;save("voice",true);drawVoice();
+  var asked=askMic();
+  // La voz del sistema también se habilita dentro del toque.
+  voice=true;save("voice",true);drawVoice();speak(" ",true);
   asked.then(function(s){
     if(mine!==turn){s.getTracks().forEach(function(t){t.stop();});return;}
-    stream=s;step="audio";if(!ctx)ctx=new AC();if(ctx.resume)ctx.resume();
-    source=ctx.createMediaStreamSource(s);node=ctx.createScriptProcessor(4096,1,1);
-    node.onaudioprocess=function(e){hear(e.inputBuffer.getChannelData(0),e.inputBuffer.sampleRate);};
-    source.connect(node);node.connect(ctx.destination);
-    misses=[];pausedUntil=0;waitWake();speak(" ",true);
+    connectMic(s);misses=[];pausedUntil=0;waitWake();
   }).catch(function(e){
     if(mine!==turn)return;
     var name=e&&e.name||"Error",text="No pude iniciar el audio.";
@@ -213,6 +216,26 @@ function startEar(){
     else if(name==="NotReadableError"||name==="AbortError")text="Otra app está usando el micrófono.";
     stopEar(text+" Detalle: "+step+" / "+name+" / "+(e&&e.message||"sin mensaje"));
   });
+}
+// iOS silencia la voz del sistema con el micrófono abierto:
+// se cierra para hablar y se vuelve a abrir para escuchar.
+function reopenMic(next){
+  var mine=turn;setEar("busy","Un momento…");
+  askMic().then(function(s){
+    if(mine!==turn){s.getTracks().forEach(function(t){t.stop();});return;}
+    connectMic(s);next();
+  }).catch(function(){if(mine===turn)stopEar("Toca Escuchar para seguir conversando.");});
+}
+setInterval(function(){
+  if((ear==="wake"||ear==="talk")&&Date.now()-lastSound>5000)stopEar("El micrófono dejó de responder. Toca Escuchar para seguir.");
+},2000);
+function chime(){
+  try{
+    var o=ctx.createOscillator(),g=ctx.createGain(),t=ctx.currentTime;
+    o.frequency.setValueAtTime(660,t);o.frequency.setValueAtTime(880,t+0.12);
+    g.gain.setValueAtTime(0.25,t);g.gain.linearRampToValueAtTime(0,t+0.28);
+    o.connect(g);g.connect(ctx.destination);o.start(t);o.stop(t+0.3);
+  }catch(e){}
 }
 function shrink(data,rate){
   var step=rate/16000,n=Math.floor(data.length/step),out=new Int16Array(n);
@@ -272,7 +295,10 @@ function heard(chunks){
       return;
     }
     misses=[];
-    if(!r.text){if(wake)reply("¿Sí?");else waitTalk();return;}
+    if(!r.text){
+      if(wake){chime();setTimeout(function(){if(mine===turn)waitTalk();},450);}else waitTalk();
+      return;
+    }
     if(/^[¡\s]*(chao|adi[oó]s|eso es todo|nada m[aá]s|(no,? )?gracias)( onix| gracias)?[\s.!]*$/i.test(r.text)){reply("Listo, aquí estoy.",true);return;}
     if(busy){waitTalk();return;}
     setEar("busy","Pensando…");
@@ -285,8 +311,11 @@ function heard(chunks){
   });
 }
 function reply(text,end){
-  var mine=turn;setEar("busy","Hablando…");
-  speak(text,false,function(){setTimeout(function(){if(mine===turn)(end?waitWake:waitTalk)();},350);});
+  var mine=turn;closeMic();setEar("busy","Hablando…");
+  setTimeout(function(){
+    if(mine!==turn)return;
+    speak(text,false,function(){setTimeout(function(){if(mine===turn)reopenMic(end?waitWake:waitTalk);},250);});
+  },300);
 }
 $("ear").onclick=function(){if(ear==="off")startEar();else{if(synth)synth.cancel();stopEar();}};
 $("voice").onclick=function(){

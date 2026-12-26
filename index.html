@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-title" content="Onix">
+<title>Onix</title>
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:#14181f;color:#eef1f5;font:18px/1.45 -apple-system,"Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
+button,input{font:inherit;color:inherit;border-radius:10px;border:1px solid #3a4454;-webkit-appearance:none}
+input{background:#0e1117;padding:10px 14px;width:100%;min-width:0;height:48px}
+input::placeholder{color:#939eae}
+button{background:#273040;min-height:48px;padding:0 18px}
+button.main{background:#f2b84b;border-color:#f2b84b;color:#1a1408;font-weight:600}
+button:disabled{opacity:.5}
+#app{display:flex;height:100%}
+#side{width:36%;padding:24px;display:flex;flex-direction:column;border-right:1px solid #2a3240;min-height:0}
+#chat{flex:1;padding:24px;display:flex;flex-direction:column;min-width:0;min-height:0}
+#clock{font-size:76px;line-height:1;font-weight:200;font-variant-numeric:tabular-nums}
+#date{color:#aab4c2;margin:8px 0 24px}
+#date:first-letter{text-transform:uppercase}
+h2{font-size:18px;margin:0 0 8px}
+#tasks{list-style:none;margin:0 0 12px;padding:0;flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#tasks li{display:flex;align-items:center;border-bottom:1px solid #2a3240}
+#tasks button{background:none;border:0}
+#tasks .t{flex:1;text-align:left;padding:10px 0;min-width:0;word-wrap:break-word;overflow-wrap:break-word}
+#tasks .done .t{color:#8b96a6;text-decoration:line-through}
+#tasks .x{width:48px;padding:0;color:#aab4c2;font-size:24px}
+.empty{color:#aab4c2;padding:10px 0}
+form{display:flex}
+form button{margin-left:10px;flex:none}
+#log{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;margin-bottom:14px}
+.m{max-width:85%;padding:10px 14px;border-radius:14px;margin:0 0 10px;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:break-word;width:-webkit-fit-content;width:fit-content}
+.user{background:#f2b84b;color:#1a1408;margin-left:auto}
+.assistant{background:#232b38}
+.error{background:#4a2027}
+#top{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+#top h2{margin:0;flex:1}
+#top button{margin-left:10px}
+#ear[aria-pressed=true]{border-color:#f2b84b;color:#f2b84b}
+#state{margin:0 0 12px;padding:10px 14px;border-radius:10px;background:#0e1117;color:#aab4c2}
+#state.on{background:#f2b84b;color:#1a1408;font-weight:600}
+#sync{color:#ff9c9c;margin:0 0 8px;min-height:26px}
+#login{max-width:420px;margin:0 auto;padding:18vh 24px 0}
+#login p{color:#aab4c2}
+#login button{width:100%;margin-top:12px}
+#loginErr{color:#ff9c9c!important;min-height:26px}
+@media (orientation:portrait){
+#app{flex-direction:column}
+#side{width:auto;height:42%;border-right:0;border-bottom:1px solid #2a3240;padding:18px 24px}
+#clock{font-size:56px}
+#date{margin:4px 0 12px}
+}
+</style>
+</head>
+<body>
+<div id="login" hidden>
+<h1>Onix</h1>
+<p>Escribe tu código de acceso. Se guarda solo en este iPad.</p>
+<input id="code" type="password" autocomplete="off" aria-label="Código de acceso">
+<button id="enter" class="main">Entrar</button>
+<p id="loginErr" role="alert"></p>
+</div>
+<div id="app" hidden>
+<section id="side">
+<div id="clock"></div>
+<div id="date"></div>
+<h2>Pendientes</h2>
+<ul id="tasks"></ul>
+<p id="sync" role="status"></p>
+<form id="addForm"><input id="addText" maxlength="300" placeholder="Nuevo pendiente" aria-label="Nuevo pendiente"><button>Agregar</button></form>
+</section>
+<section id="chat">
+<div id="top"><h2>Onix</h2><button id="ear" aria-pressed="false">Escuchar: no</button><button id="voice" aria-pressed="true">Voz: sí</button><button id="clear">Limpiar</button></div>
+<p id="state" role="status" hidden></p>
+<div id="log" aria-live="polite"></div>
+<form id="chatForm"><input id="msg" maxlength="4000" placeholder="Pídeme algo" aria-label="Mensaje" autocomplete="off"><button id="send" class="main">Enviar</button></form>
+</section>
+</div>
+<script>
+(function(){
+"use strict";
+var BASE=/\.github\.io$/.test(location.hostname)?"https://onix.cafecitoconsal.workers.dev":"";
+function $(id){return document.getElementById(id);}
+function load(k,d){try{var v=JSON.parse(localStorage.getItem(k));return v===null?d:v;}catch(e){return d;}}
+function save(k,v){try{localStorage.setItem(k,JSON.stringify(v));}catch(e){}}
+var code=load("code",""),tasks=load("tasks",[]),messages=load("messages",[]),busy=false,seq=0,voice=load("voice",true),said=null;
+var DAYS=["domingo","lunes","martes","miércoles","jueves","viernes","sábado"];
+var MONTHS=["enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"];
+function two(n){return (n<10?"0":"")+n;}
+function dateText(d){return DAYS[d.getDay()]+" "+d.getDate()+" de "+MONTHS[d.getMonth()];}
+function tick(){var d=new Date();$("clock").textContent=two(d.getHours())+":"+two(d.getMinutes());$("date").textContent=dateText(d);}
+function drawTasks(){
+  var ul=$("tasks");ul.innerHTML="";
+  if(!tasks.length){var e=document.createElement("li");e.className="empty";e.textContent="Sin pendientes.";ul.appendChild(e);}
+  tasks.forEach(function(t){
+    var li=document.createElement("li"),b=document.createElement("button"),x=document.createElement("button");
+    if(t.done)li.className="done";
+    b.className="t";b.textContent=(t.done?"✓ ":"○ ")+t.text;b.disabled=busy;b.setAttribute("aria-pressed",t.done?"true":"false");
+    b.onclick=function(){change({op:"set",id:t.id,done:!t.done});};
+    x.className="x";x.textContent="×";x.disabled=busy;x.setAttribute("aria-label","Borrar "+t.text);
+    x.onclick=function(){change({op:"delete",id:t.id});};
+    li.appendChild(b);li.appendChild(x);ul.appendChild(li);
+  });
+}
+function bubble(kind,text){
+  var d=document.createElement("div");d.className="m "+kind;d.textContent=text;$("log").appendChild(d);
+  $("log").scrollTop=$("log").scrollHeight;return d;
+}
+function drawChat(){
+  $("log").innerHTML="";
+  if(!messages.length)bubble("assistant","Hola, Yani. Prueba con: agrega comprar pan a mis pendientes.");
+  messages.forEach(function(m){bubble(m.role,m.content);});
+}
+function api(path,body){
+  var timer=new Promise(function(_,no){setTimeout(function(){no(new Error("La respuesta tardó demasiado. Intenta de nuevo."));},60000);});
+  var call=fetch(BASE+path,{method:"POST",headers:{"content-type":"application/json","x-access-code":encodeURIComponent(code)},body:typeof body==="string"?body:JSON.stringify(body)})
+  .then(function(r){return r.json().catch(function(){throw new Error("Hay una versión nueva. Recarga la página.");}).then(function(j){if(!r.ok){var e=new Error(j.error||"Error");e.status=r.status;e.tasks=j.tasks;throw e;}return j;});});
+  return Promise.race([call,timer]);
+}
+function problem(e){return e instanceof TypeError?"Sin conexión. Revisa el Wi-Fi.":e.message;}
+function setTasks(list){tasks=list;save("tasks",tasks);save("synced",true);$("sync").textContent="";drawTasks();}
+function logout(text){code="";save("code","");show(false);$("loginErr").textContent=text;}
+function taskFail(e){if(e.tasks)setTasks(e.tasks);if(e.status===401)logout(e.message);else $("sync").textContent=problem(e);}
+function firstSync(){return load("synced",false)?{op:"list"}:{op:"import",tasks:tasks};}
+function change(body){
+  if(busy)return Promise.resolve(false);
+  seq++;setBusy(true);var ok=false;
+  return api("/api/tasks",body).then(function(r){setTasks(r.tasks);ok=true;}).catch(taskFail).then(function(){setBusy(false);return ok;});
+}
+function refresh(){
+  if(!code||busy||document.hidden)return;
+  var mine=++seq;
+  api("/api/tasks",firstSync()).then(function(r){if(mine===seq&&!busy)setTasks(r.tasks);}).catch(function(e){if(mine===seq&&!busy)taskFail(e);});
+}
+var synth=window.speechSynthesis;
+function speak(text,silent,done){
+  var ended=false;
+  function finish(){if(!ended){ended=true;if(done)done();}}
+  if(!synth||!window.SpeechSynthesisUtterance||!voice){finish();return;}
+  synth.cancel();said=new SpeechSynthesisUtterance(text);said.lang="es-MX";
+  if(silent)said.volume=0;
+  var all=synth.getVoices(),pick=null;
+  ["es-CL","es-MX","es-US","es"].forEach(function(l){if(!pick)pick=all.filter(function(v){return v.lang.replace("_","-").indexOf(l)===0;})[0];});
+  if(pick){said.voice=pick;said.lang=pick.lang;}
+  said.onend=finish;said.onerror=finish;
+  if(done)setTimeout(finish,4000+text.length*110);
+  synth.speak(said);
+}
+function drawVoice(){$("voice").textContent=voice?"Voz: sí":"Voz: no";$("voice").setAttribute("aria-pressed",voice?"true":"false");if(!synth)$("voice").hidden=true;}
+function show(on){$("app").hidden=!on;$("login").hidden=on;if(on){drawVoice();drawTasks();drawChat();}}
+function login(){
+  code=$("code").value.trim();if(!code)return;
+  $("enter").disabled=true;$("loginErr").textContent="";
+  api("/api/tasks",firstSync()).then(function(r){save("code",code);$("code").value="";show(true);setTasks(r.tasks);})
+  .catch(function(e){code="";$("loginErr").textContent=problem(e);})
+  .then(function(){$("enter").disabled=false;});
+}
+function setBusy(v){busy=v;$("send").disabled=v;$("clear").disabled=v;$("addText").disabled=v;drawTasks();}
+$("enter").onclick=login;
+$("code").onkeydown=function(e){if(e.keyCode===13)login();};
+$("addForm").onsubmit=function(e){
+  e.preventDefault();var v=$("addText").value.trim();if(!v||busy)return;
+  change({op:"add",text:v}).then(function(ok){if(ok)$("addText").value="";});
+};
+
+// ---- Escucha: "Oye Onix" ----
+// estado: off, wake (espera la frase), talk (escucha un pedido), busy (piensa o habla)
+var ear="off",turn=0,ctx=null,stream=null,node=null,source=null,talkUntil=0,misses=[],pausedUntil=0,step="";
+var pre=[],rec=null,recLen=0,quiet=0,loud=0,skip=false,floor=0.004;
+function setEar(next,text){
+  ear=next;pre=[];rec=null;quiet=0;loud=0;skip=false;
+  $("ear").textContent=next==="off"?"Escuchar: no":"Escuchar: sí";
+  $("ear").setAttribute("aria-pressed",next==="off"?"false":"true");
+  $("state").hidden=!text;$("state").textContent=text||"";$("state").className=next==="talk"?"on":"";
+}
+function waitWake(){setEar("wake","Di: Oye Onix");}
+function waitTalk(){talkUntil=Date.now()+8000;setEar("talk","Te escucho…");}
+function stopEar(text){
+  turn++;if(node)node.onaudioprocess=null;
+  if(stream)stream.getTracks().forEach(function(t){t.stop();});
+  if(source)source.disconnect();if(node)node.disconnect();
+  if(ctx&&ctx.close)ctx.close();
+  ctx=stream=node=source=null;setEar("off",text);
+}
+function startEar(){
+  var AC=window.AudioContext||window.webkitAudioContext;
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia||!AC){
+    setEar("off","Aquí no hay acceso al micrófono. Abre Onix en Safari, no desde el ícono antiguo.");return;
+  }
+  var mine=++turn;step="permiso";
+  setEar("busy","Activando el micrófono…");
+  // Primero el permiso, dentro del toque, y con la petición más simple.
+  var asked;
+  try{ctx=new AC();}catch(e){}
+  try{asked=navigator.mediaDevices.getUserMedia({audio:true,video:false});}catch(e){asked=Promise.reject(e);}
+  voice=true;save("voice",true);drawVoice();
+  asked.then(function(s){
+    if(mine!==turn){s.getTracks().forEach(function(t){t.stop();});return;}
+    stream=s;step="audio";if(!ctx)ctx=new AC();if(ctx.resume)ctx.resume();
+    source=ctx.createMediaStreamSource(s);node=ctx.createScriptProcessor(4096,1,1);
+    node.onaudioprocess=function(e){hear(e.inputBuffer.getChannelData(0),e.inputBuffer.sampleRate);};
+    source.connect(node);node.connect(ctx.destination);
+    misses=[];pausedUntil=0;waitWake();speak(" ",true);
+  }).catch(function(e){
+    if(mine!==turn)return;
+    var name=e&&e.name||"Error",text="No pude iniciar el audio.";
+    if(name==="NotAllowedError")text="El iPad bloqueó el micrófono.";
+    else if(name==="NotFoundError")text="El iPad no encuentra el micrófono.";
+    else if(name==="NotReadableError"||name==="AbortError")text="Otra app está usando el micrófono.";
+    stopEar(text+" Detalle: "+step+" / "+name+" / "+(e&&e.message||"sin mensaje"));
+  });
+}
+function shrink(data,rate){
+  var step=rate/16000,n=Math.floor(data.length/step),out=new Int16Array(n);
+  for(var i=0;i<n;i++){
+    var a=Math.floor(i*step),b=Math.max(a+1,Math.floor((i+1)*step)),sum=0;
+    for(var k=a;k<b;k++)sum+=data[k];
+    out[i]=Math.max(-1,Math.min(1,sum/(b-a)))*32767;
+  }
+  return out;
+}
+function hear(data,rate){
+  if(ear!=="wake"&&ear!=="talk")return;
+  var now=Date.now();
+  if(ear==="wake"&&now<pausedUntil)return;
+  if(ear==="wake"&&pausedUntil){pausedUntil=0;waitWake();}
+  var sum=0,ms=data.length/rate*1000;
+  for(var i=0;i<data.length;i++)sum+=data[i]*data[i];
+  var level=Math.sqrt(sum/data.length),active=level>Math.max(0.01,floor*3);
+  if(!active)floor=floor*0.95+level*0.05;else floor=Math.min(0.03,floor*1.002);
+  if(skip){quiet=active?0:quiet+ms;if(quiet>700)setEar(ear,$("state").textContent);return;}
+  var chunk=shrink(data,rate);
+  if(!rec){
+    pre.push(chunk);if(pre.length>5)pre.shift();
+    if(active){rec=pre;pre=[];recLen=0;loud=ms;quiet=0;}
+    else if(ear==="talk"&&now>talkUntil)waitWake();
+    return;
+  }
+  rec.push(chunk);recLen+=ms;
+  if(active){quiet=0;loud+=ms;}else quiet+=ms;
+  if(quiet>(ear==="talk"?1200:700)){
+    if(loud<250){rec=null;loud=0;return;}
+    heard(rec);
+  }else if(recLen>15000){
+    if(ear==="talk")heard(rec);else{rec=null;skip=true;quiet=0;}
+  }
+}
+function wav(chunks){
+  var len=0,at=44;chunks.forEach(function(c){len+=c.length;});
+  var bytes=new Uint8Array(44+len*2),v=new DataView(bytes.buffer);
+  function word(o,t){for(var i=0;i<4;i++)bytes[o+i]=t.charCodeAt(i);}
+  word(0,"RIFF");v.setUint32(4,36+len*2,true);word(8,"WAVE");word(12,"fmt ");v.setUint32(16,16,true);
+  v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);
+  v.setUint16(32,2,true);v.setUint16(34,16,true);word(36,"data");v.setUint32(40,len*2,true);
+  chunks.forEach(function(c){bytes.set(new Uint8Array(c.buffer),at);at+=c.length*2;});
+  var out="";for(var i=0;i<bytes.length;i+=6144)out+=btoa(String.fromCharCode.apply(null,bytes.subarray(i,i+6144)));
+  return out;
+}
+function heard(chunks){
+  var mine=turn,wake=ear==="wake",audio=wav(chunks);
+  setEar("busy",wake?"Di: Oye Onix":"Entendiendo…");
+  api("/api/listen"+(wake?"?mode=wake":""),audio).then(function(r){
+    if(mine!==turn)return;
+    if(wake&&!r.wake){
+      var now=Date.now();misses=misses.filter(function(t){return now-t<600000;});misses.push(now);
+      waitWake();
+      if(misses.length>=40){misses=[];pausedUntil=now+300000;$("state").textContent="Mucha conversación alrededor. Pausé la escucha 5 minutos.";}
+      return;
+    }
+    misses=[];
+    if(!r.text){if(wake)reply("¿Sí?");else waitTalk();return;}
+    if(/^[¡\s]*(chao|adi[oó]s|eso es todo|nada m[aá]s|(no,? )?gracias)( onix| gracias)?[\s.!]*$/i.test(r.text)){reply("Listo, aquí estoy.",true);return;}
+    if(busy){waitTalk();return;}
+    setEar("busy","Pensando…");
+    ask(r.text).then(function(answer){if(mine===turn)reply(answer||"Tuve un problema. Mira la pantalla.",!answer);});
+  }).catch(function(e){
+    if(mine!==turn)return;
+    if(e.status===401){stopEar();logout(e.message);return;}
+    waitWake();$("state").textContent=problem(e)+" Di: Oye Onix";
+    if(/cuota/.test(e.message))stopEar(e.message);
+  });
+}
+function reply(text,end){
+  var mine=turn;setEar("busy","Hablando…");
+  speak(text,false,function(){setTimeout(function(){if(mine===turn)(end?waitWake:waitTalk)();},350);});
+}
+$("ear").onclick=function(){if(ear==="off")startEar();else{if(synth)synth.cancel();stopEar();}};
+$("voice").onclick=function(){
+  if(voice){voice=false;if(ear!=="off")stopEar();if(synth)synth.cancel();}else{voice=true;speak("Voz activada");}
+  save("voice",voice);drawVoice();
+};
+$("clear").onclick=function(){if(confirm("¿Borrar la conversación? Tus pendientes se mantienen.")){messages=[];save("messages",messages);drawChat();}};
+function ask(v){
+  var answer=null;
+  if(!messages.length)$("log").innerHTML="";
+  messages.push({role:"user",content:v});bubble("user",v);
+  var wait=bubble("assistant","Pensando…");seq++;setBusy(true);
+  var d=new Date();
+  return api("/api/chat",{messages:messages.slice(-20),now:dateText(d)+" de "+d.getFullYear()+", "+two(d.getHours())+":"+two(d.getMinutes())})
+  .then(function(r){
+    setTasks(r.tasks);
+    messages.push({role:"assistant",content:r.reply});messages=messages.slice(-40);save("messages",messages);
+    wait.textContent=r.reply;answer=r.reply;
+  }).catch(function(err){
+    messages.pop();if(ear==="off")$("msg").value=v;wait.className="m error";wait.textContent=problem(err);
+    if(err.status===401)logout(err.message);
+  }).then(function(){setBusy(false);refresh();$("log").scrollTop=$("log").scrollHeight;return answer;});
+}
+$("chatForm").onsubmit=function(e){
+  e.preventDefault();var v=$("msg").value.trim();if(!v||busy)return;
+  $("msg").value="";
+  if(ear!=="off"){
+    var mine=++turn;setEar("busy","Pensando…");
+    ask(v).then(function(a){if(mine===turn)reply(a||"Tuve un problema. Mira la pantalla.",!a);});
+    return;
+  }
+  speak(" ",true);
+  ask(v).then(function(a){if(a)speak(a);});
+};
+tick();setInterval(tick,1000);show(!!code);
+refresh();setInterval(refresh,30000);
+document.addEventListener("visibilitychange",function(){
+  if(document.hidden&&ear!=="off"){if(synth)synth.cancel();stopEar("La escucha se detuvo. Toca Escuchar para volver a activarla.");}
+  refresh();
+});
+})();
+</script>
+</body>
+</html>

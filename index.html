@@ -26,7 +26,13 @@ h1,.name{font-family:"Onix Letras","Arial Rounded MT Bold",sans-serif;font-weigh
 #chat{flex:1;padding:16px 18px;display:flex;flex-direction:column;min-width:0;min-height:0}
 #chat,.card{background:#fffafc;border-radius:26px;border:2px solid #f9cfde}
 .card{padding:14px 18px}
-#top1{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+#top1{margin-bottom:12px}
+#now{display:flex;align-items:center;justify-content:space-between}
+#place{display:flex;flex-wrap:wrap;align-items:center;margin-top:8px;padding-top:8px;border-top:2px dotted #f6c3d5}
+#where{flex:1 1 170px;min-width:0;padding:4px 0;font-size:16px;line-height:1.3;word-wrap:break-word}
+#place button{font-size:15px;min-height:44px;padding:0 14px;margin-right:8px;flex:none}
+#place button:last-child{margin-right:0}
+#geo[aria-pressed=true]{background:#fbdce7}
 #clock{font-size:58px;line-height:1;font-weight:700;color:#b32c64;font-variant-numeric:tabular-nums}
 #date{margin-top:4px}
 #date:first-letter{text-transform:uppercase}
@@ -88,9 +94,11 @@ form button{margin-left:10px;flex:none}
 </div>
 <div id="app" hidden>
 <section id="side">
-<div id="top1" class="card">
+<div id="top1" class="card"><div id="now">
 <div><div id="clock"></div><div id="date"></div></div>
 <div id="weather" hidden><div id="temp"></div><small id="sky"></small><small id="range"></small></div>
+</div>
+<div id="place"><div id="where" role="status"></div><button id="savePlace" hidden>Guardar lugar</button><button id="geo" aria-pressed="false">Usar mi ubicación</button></div>
 </div>
 <div id="lists" class="card">
 <div id="scroll">
@@ -156,11 +164,13 @@ function api(path,body){
   return Promise.race([call,timer]);
 }
 function problem(e){return e instanceof TypeError?"Sin conexión. Revisa el Wi-Fi.":e.message;}
-var rems=load("rems",[]),city=load("city",""),wx=null;
+var rems=load("rems",[]),city=load("city",""),wx=null,places=load("places",[]),geo=load("geo",false),pos=null,town="",geoNote="",wxTurn=0;
 function setData(d){
   tasks=d.tasks;rems=d.reminders||[];save("tasks",tasks);save("rems",rems);save("synced",true);$("sync").textContent="";
   drawTasks();drawRems();
-  if(d.city&&d.city!==city){city=d.city;save("city",city);wx=null;loadWeather();}
+  places=d.places||[];save("places",places);
+  if(d.city&&d.city!==city){city=d.city;save("city",city);if(!geo){wx=null;loadWeather();}}
+  drawWeather();
 }
 function whenText(at){
   var d=new Date(at),n=new Date(),a=new Date(d.getFullYear(),d.getMonth(),d.getDate()),b=new Date(n.getFullYear(),n.getMonth(),n.getDate());
@@ -185,31 +195,96 @@ function place(name){
   var base="https://geocoding-api.open-meteo.com/v1/search?count=1&language=es&name="+encodeURIComponent(name);
   return getJson(base+"&countryCode=CL").then(function(r){return r.results&&r.results[0]||getJson(base).then(function(q){return q.results&&q.results[0];});});
 }
+function forecast(lat,lon,mine){
+  return getJson("https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon+"&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&timezone=auto").then(function(f){
+    if(mine!==wxTurn)return;
+    var d=f.daily,r=Math.round;
+    wx={at:Date.now(),now:r(f.current.temperature_2m),sky:SKY[f.current.weather_code]||"",days:[0,1].map(function(i){return {sky:SKY[d.weather_code[i]]||"",max:r(d.temperature_2m_max[i]),min:r(d.temperature_2m_min[i]),rain:d.precipitation_probability_max[i]};})};
+    drawWeather();
+  });
+}
 function loadWeather(){
-  if(!city)return;
-  var asked=city;
-  place(asked.split(",")[0].trim()).then(function(p){
-    if(asked!==city)return;
-    if(!p){wx={name:asked,missing:true};drawWeather();return;}
-    return getJson("https://api.open-meteo.com/v1/forecast?latitude="+p.latitude+"&longitude="+p.longitude+"&current=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=2&timezone=auto").then(function(f){
-      if(asked!==city)return;
-      var d=f.daily,r=Math.round;
-      wx={name:p.name,at:Date.now(),now:r(f.current.temperature_2m),sky:SKY[f.current.weather_code]||"",days:[0,1].map(function(i){return {sky:SKY[d.weather_code[i]]||"",max:r(d.temperature_2m_max[i]),min:r(d.temperature_2m_min[i]),rain:d.precipitation_probability_max[i]};})};
-      drawWeather();
-    });
-  }).catch(function(){if(wx&&wx.at&&Date.now()-wx.at>10800000){wx=null;drawWeather();}});
+  var mine=++wxTurn,job;
+  if(geo&&pos)job=forecast(pos.lat.toFixed(2),pos.lon.toFixed(2),mine);
+  else if(geo&&!geoNote)return;
+  else if(city)job=place(city.split(",")[0].trim()).then(function(p){
+    if(mine!==wxTurn)return;
+    if(!p){wx={missing:true};drawWeather();return;}
+    return forecast(p.latitude,p.longitude,mine);
+  });
+  if(job)job.catch(function(){if(mine===wxTurn&&wx&&wx.at&&Date.now()-wx.at>10800000){wx=null;drawWeather();}});
+}
+// ---- Ubicación ----
+function meters(a,b){
+  var r=Math.PI/180,x=(b.lon-a.lon)*r*Math.cos((a.lat+b.lat)/2*r),y=(b.lat-a.lat)*r;
+  return Math.sqrt(x*x+y*y)*6371000;
+}
+function spot(){
+  if(!pos)return null;
+  var best=null,limit=Math.max(250,Math.min(pos.acc,600));
+  places.forEach(function(q){var m=meters(pos,q);if(m<=limit&&(!best||m<best.m))best={name:q.name,m:m};});
+  return best?best.name:null;
+}
+function awayText(){
+  var home=places.filter(function(q){return q.name==="Casa";})[0];
+  if(!home||!pos||spot())return "";
+  var km=meters(pos,home)/1000;return "a "+(km<10?km.toFixed(1).replace(".",","):Math.round(km))+" km de casa";
+}
+function locate(){
+  if(!geo||!code||document.hidden)return;
+  if(!navigator.geolocation){geoNote="Este equipo no entrega su ubicación.";drawWeather();loadWeather();return;}
+  navigator.geolocation.getCurrentPosition(function(g){
+    if(!geo)return;
+    var n={lat:g.coords.latitude,lon:g.coords.longitude,acc:g.coords.accuracy},moved=!pos||meters(pos,n)>1000;
+    pos=n;geoNote="";drawWeather();
+    if(moved){town="";wx=null;drawWeather();loadWeather();}
+    if(!town)getJson("https://api.bigdatacloud.net/data/reverse-geocode-client?latitude="+n.lat.toFixed(4)+"&longitude="+n.lon.toFixed(4)+"&localityLanguage=es").then(function(r){
+      if(pos!==n)return;
+      var a=r.locality||"",b=r.city||"";town=a&&b&&a!==b?a+", "+b:a||b||r.principalSubdivision||"";drawWeather();
+    }).catch(function(){});
+  },function(e){
+    if(!geo)return;
+    if(pos&&e.code!==1)return;
+    pos=null;town="";
+    geoNote=e.code===1?"No tengo permiso para ver la ubicación. Revisa Ajustes, Privacidad, Localización, Safari.":"No pude ubicarte. Revisa el Wi-Fi.";
+    drawWeather();loadWeather();
+  },{enableHighAccuracy:true,timeout:20000,maximumAge:0});
+}
+function setGeo(on){
+  geo=on;save("geo",geo);pos=null;town="";geoNote="";wx=null;wxTurn++;drawWeather();
+  if(geo)locate();else loadWeather();
+}
+function whereText(){
+  if(!geo)return city;
+  if(geoNote)return geoNote+(city?" Muestro "+city+".":"");
+  if(!pos)return "Buscando dónde estás…";
+  var s=spot(),away=awayText();
+  return s?s+(town?" · "+town:""):(town||"Lugar sin nombre")+(away?", "+away:"");
 }
 function drawWeather(){
+  $("where").textContent=whereText();
+  $("geo").textContent=geo?"Ubicación: sí":"Usar mi ubicación";$("geo").setAttribute("aria-pressed",geo?"true":"false");
+  $("savePlace").hidden=!(geo&&pos&&!spot());
   $("weather").hidden=!wx;if(!wx)return;
-  if(wx.missing){$("temp").textContent="";$("sky").textContent="No encontré "+wx.name;$("range").textContent="";return;}
-  $("temp").textContent=wx.now+"°";$("sky").textContent=wx.name+", "+wx.sky.toLowerCase();
+  if(wx.missing){$("temp").textContent="";$("sky").textContent="No encontré esa ciudad";$("range").textContent="";return;}
+  $("temp").textContent=wx.now+"°";$("sky").textContent=wx.sky;
   $("range").textContent=wx.days[0].min+"° a "+wx.days[0].max+"°"+(wx.days[0].rain===null?"":" · lluvia "+wx.days[0].rain+"%");
 }
 function weatherText(){
-  if(!wx||wx.missing)return "";
+  var out="";
+  if(geo&&pos){var s=spot();out="Está en "+(s?s+(town?" ("+town+")":""):(town||"un lugar sin nombre")+(awayText()?", "+awayText():""))+", según el equipo. ";}
+  else out=(geo?"Ubicación no disponible. ":"Ubicación automática apagada. ")+"Ciudad fijada: "+city+". ";
+  if(!wx||wx.missing)return out+"Clima sin datos por ahora.";
   function day(n,d){return n+": "+d.sky+", mínima "+d.min+", máxima "+d.max+" grados, probabilidad de lluvia "+(d.rain===null?"sin dato":d.rain+"%");}
-  return wx.name+", ahora "+wx.now+" grados, "+wx.sky+". "+day("Hoy",wx.days[0])+". "+day("Mañana",wx.days[1])+".";
+  return out+"Ahora "+wx.now+" grados, "+wx.sky+". "+day("Hoy",wx.days[0])+". "+day("Mañana",wx.days[1])+".";
 }
+$("geo").onclick=function(){setGeo(!geo);};
+$("savePlace").onclick=function(){
+  if(!pos||busy)return;
+  var has=places.some(function(q){return q.name==="Casa";}),n=prompt("¿Cómo se llama este lugar?",has?"":"Casa");
+  if(n&&n.trim())change({op:"place_save",name:n,pos:pos});
+};
+setInterval(locate,300000);
 // ---- Avisos ----
 var ringing=null,lastRing=0,rings=0;
 function checkAlarms(){
@@ -264,7 +339,7 @@ function speak(text,silent,done){
   synth.speak(said);
 }
 function drawVoice(){$("voice").textContent=voice?"Voz: sí":"Voz: no";$("voice").setAttribute("aria-pressed",voice?"true":"false");if(!synth)$("voice").hidden=true;}
-function show(on){$("app").hidden=!on;$("login").hidden=on;if(on){drawVoice();drawTasks();drawRems();drawChat();loadWeather();}}
+function show(on){$("app").hidden=!on;$("login").hidden=on;if(on){drawVoice();drawTasks();drawRems();drawChat();drawWeather();if(geo)locate();else loadWeather();}}
 function login(){
   code=$("code").value.trim();if(!code)return;
   $("enter").disabled=true;$("loginErr").textContent="";
@@ -464,8 +539,9 @@ function ask(v){
   messages.push({role:"user",content:v});bubble("user",v);
   var wait=bubble("assistant","Pensando…");seq++;setBusy(true);
   var tz="";try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||"";}catch(e){}
-  return api("/api/chat",{messages:messages.slice(-20),tz:tz,weather:weatherText()})
+  return api("/api/chat",{messages:messages.slice(-20),tz:tz,weather:weatherText(),pos:geo?pos:null})
   .then(function(r){
+    if(typeof r.geo==="boolean"&&r.geo!==geo)setGeo(r.geo);
     setData(r.data);
     messages.push({role:"assistant",content:r.reply});messages=messages.slice(-40);save("messages",messages);
     wait.textContent=r.reply;answer=r.reply;
@@ -488,6 +564,7 @@ $("chatForm").onsubmit=function(e){
 tick();setInterval(tick,1000);show(!!code);
 refresh();setInterval(refresh,30000);
 document.addEventListener("visibilitychange",function(){
+  if(!document.hidden)locate();
   if(document.hidden&&ear!=="off"){if(synth)synth.cancel();stopEar("La escucha se detuvo. Toca Escuchar para volver a activarla.");}
   refresh();
 });

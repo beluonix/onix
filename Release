@@ -1,0 +1,12 @@
+Origin: Onix
+Label: Onix
+Suite: stable
+Version: 1.0
+Codename: ios
+Architectures: iphoneos-arm
+Components: main
+Description: Programa de Onix para el iPad
+MD5Sum:
+ 13ca14c279cca1e3a6ec83ccd30b3285 459 Packages
+SHA256:
+ adae4644cb78935fbc96d52a947867b2d21695072d3e763e772a3835d09c718f 459 Packages
